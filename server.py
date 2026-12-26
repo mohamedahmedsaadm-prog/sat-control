@@ -10,7 +10,46 @@ DB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sat.db")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "change-me")
 YEAR = 365 * 24 * 3600
 
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+
+class PgCursor:
+    def __init__(self, cur, lastrowid=None):
+        self.cur = cur; self.lastrowid = lastrowid
+    def fetchone(self):
+        r = self.cur.fetchone()
+        if r is None: return None
+        return dict(zip([d.name for d in self.cur.description], r))
+    def __iter__(self):
+        cols = [d.name for d in self.cur.description]
+        for r in self.cur.fetchall():
+            yield dict(zip(cols, r))
+
+class PgConn:
+    def __init__(self):
+        import psycopg
+        self.c = psycopg.connect(DATABASE_URL, autocommit=False)
+    def execute(self, sql, params=()):
+        sql = sql.replace("COLLATE NOCASE", "")
+        sql = sql.replace("?", "%s")
+        lastrowid = None
+        cur = self.c.cursor()
+        if sql.strip().upper().startswith("INSERT INTO") and "TOKENS" not in sql.upper():
+            cur.execute(sql + " RETURNING id", params)
+            lastrowid = cur.fetchone()[0]
+        else:
+            cur.execute(sql, params)
+        return PgCursor(cur, lastrowid)
+    def executescript(self, script):
+        cur = self.c.cursor()
+        for stmt in script.split(";"):
+            if stmt.strip():
+                cur.execute(stmt.replace("INTEGER PRIMARY KEY", "SERIAL PRIMARY KEY"))
+    def commit(self): self.c.commit()
+    def close(self): self.c.close()
+
 def db():
+    if DATABASE_URL:
+        return PgConn()
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     return c
@@ -113,7 +152,7 @@ class H(BaseHTTPRequestHandler):
         if path.startswith("/api/receiver/"):
             serial = unquote(path.split("/api/receiver/")[1]).strip()
             c = db()
-            dev = c.execute("SELECT * FROM devices WHERE serial=? COLLATE NOCASE", (serial,)).fetchone()
+            dev = c.execute("SELECT * FROM devices WHERE UPPER(serial)=UPPER(?)", (serial,)).fetchone()
             if not dev:
                 c.close(); return self.send_json(404, {"error": "serial not registered"})
             out = {"device": dict(dev),
@@ -177,7 +216,7 @@ class H(BaseHTTPRequestHandler):
                     cur = c.execute("INSERT INTO users(username,pass_hash,created) VALUES(?,?,?)",
                                     (username, hash_pw(password), int(time.time())))
                     c.commit(); uid = cur.lastrowid
-                except sqlite3.IntegrityError:
+                except Exception:
                     c.close(); return self.send_json(409, {"error": "username taken"})
             else:
                 row = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
@@ -202,7 +241,7 @@ class H(BaseHTTPRequestHandler):
                     (u["id"], str(data.get("name", "رسيفر")), str(data.get("model", "")),
                      serial, now + YEAR, now))
                 c.commit()
-            except sqlite3.IntegrityError:
+            except Exception:
                 c.close(); return self.send_json(409, {"error": "serial already registered"})
             row = dict(c.execute("SELECT * FROM devices WHERE id=?", (cur.lastrowid,)).fetchone())
             c.close(); return self.send_json(200, row)
