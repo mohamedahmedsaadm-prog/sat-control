@@ -146,6 +146,27 @@ class H(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         data = self.body()
         c = db()
+        if path == "/api/admin/import-audio":
+            if self.headers.get("X-Admin") != ADMIN_PASSWORD:
+                c.close(); return self.send_json(401, {"error": "admin password"})
+            u = c.execute("SELECT id FROM users WHERE username=?",
+                          (str(data.get("username", "")).strip(),)).fetchone()
+            if not u:
+                c.close(); return self.send_json(404, {"error": "user not found"})
+            n = 0
+            for it in data.get("items", []):
+                name = str(it.get("name", "")).strip()
+                url = str(it.get("url", "")).strip()
+                if not name or not url:
+                    continue
+                if c.execute("SELECT id FROM audio WHERE user_id=? AND name=? AND url=?",
+                             (u["id"], name, url)).fetchone():
+                    continue
+                c.execute("INSERT INTO audio(user_id,name,url,top_display,created) VALUES(?,?,?,?,?)",
+                          (u["id"], name, url, 1, int(time.time())))
+                n += 1
+            c.commit(); c.close()
+            return self.send_json(200, {"ok": True, "imported": n})
         if path in ("/api/register", "/api/login"):
             username = str(data.get("username", "")).strip()
             password = str(data.get("password", ""))
